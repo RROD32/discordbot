@@ -1,63 +1,69 @@
+import asyncio
+import math
 import os
+
 import discord
-from discord.ext import commands
+from discord import app_commands
 import yfinance as yf
 
-TOKEN = os.getenv("DISCORD_TOKEN")
 
-intents = discord.Intents.default()
-intents.message_content = True
+class ConverterBot(discord.Client):
+    def __init__(self):
+        super().__init__(intents=discord.Intents.default())
+        self.tree = app_commands.CommandTree(self)
 
-bot = commands.Bot(command_prefix="!", intents=intents)
+    async def setup_hook(self):
+        synced = await self.tree.sync()
+        print(f"Synced {len(synced)} slash command(s).")
+
+    async def on_ready(self):
+        print(f"Logged in as {self.user}")
+
+
+bot = ConverterBot()
 
 
 def get_prices():
     spx = yf.Ticker("^GSPC")
     spy = yf.Ticker("SPY")
-
-    spx_price = spx.fast_info["last_price"]
-    spy_price = spy.fast_info["last_price"]
-
-    return float(spx_price), float(spy_price)
+    return float(spx.fast_info["last_price"]), float(spy.fast_info["last_price"])
 
 
-@bot.event
-async def on_ready():
-    print(f"Logged in as {bot.user}")
-
-
-@bot.command()
-async def spy(ctx, *levels):
-    if not levels:
-        await ctx.send("Usage: `!spy 7750`")
-        return
-
+@bot.tree.command(name="spy", description="Convert SPX levels to SPY levels.")
+@app_commands.describe(levels="Space-separated SPX levels, e.g. 7750 7775 7800")
+async def spy(interaction: discord.Interaction, levels: str):
     try:
-        targets = [
-            float(level.replace(",", ""))
-            for level in levels
-        ]
+        targets = [float(level.replace(",", "")) for level in levels.split()]
+        if not targets or any(not math.isfinite(level) or level <= 0 for level in targets):
+            raise ValueError
     except ValueError:
-        await ctx.send("Invalid SPX level.")
+        await interaction.response.send_message("Invalid SPX level.", ephemeral=True)
         return
+
+    await interaction.response.defer()
 
     try:
-        current_spx, current_spy = get_prices()
-    except Exception as e:
-        print(f"Price error: {e}")
-        await ctx.send("Could not retrieve market prices.")
+        current_spx, current_spy = await asyncio.to_thread(get_prices)
+        if any(not math.isfinite(price) or price <= 0 for price in (current_spx, current_spy)):
+            raise ValueError("Market prices must be finite and positive.")
+    except Exception as exc:
+        print(f"Price error: {exc}")
+        await interaction.followup.send("Could not retrieve market prices.")
         return
 
-    lines = []
-
+    message = ""
     for target in targets:
         spy_target = current_spy * (target / current_spx)
+        line = f"**SPX {target:,.0f} → SPY {spy_target:.2f}**"
+        if len(message) + len(line) + 1 > 2000:
+            await interaction.followup.send(message)
+            message = ""
+        message = f"{message}\n{line}" if message else line
+    await interaction.followup.send(message)
 
-        lines.append(
-            f"**SPX {target:,.0f} → SPY {spy_target:.2f}**"
-        )
 
-    await ctx.send("\n".join(lines))
-
-
-bot.run(TOKEN)
+if __name__ == "__main__":
+    token = os.getenv("DISCORD_TOKEN")
+    if not token:
+        raise SystemExit("Set DISCORD_TOKEN before starting the bot.")
+    bot.run(token)
