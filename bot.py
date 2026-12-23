@@ -41,7 +41,6 @@ async def spy(interaction: discord.Interaction, levels: str):
         return
 
     await interaction.response.defer()
-
     try:
         current_spx, current_spy = await asyncio.to_thread(get_prices)
         if any(not math.isfinite(price) or price <= 0 for price in (current_spx, current_spy)):
@@ -51,15 +50,16 @@ async def spy(interaction: discord.Interaction, levels: str):
         await interaction.followup.send("Could not retrieve market prices.")
         return
 
+    quotes = f"Yahoo Finance quotes · SPX {current_spx:,.2f} · SPY ${current_spy:,.2f}"
     message = ""
     for target in targets:
         spy_target = current_spy * (target / current_spx)
-        line = f"**SPX {target:,.0f} → SPY {spy_target:.2f}**"
-        if len(message) + len(line) + 1 > 2000:
-            await interaction.followup.send(message)
+        line = f"**SPX {target:,.0f} → SPY ${spy_target:.2f}**"
+        if len(message) + len(line) + len(quotes) + 2 > 2000:
+            await interaction.followup.send(f"{message}\n{quotes}")
             message = ""
         message = f"{message}\n{line}" if message else line
-    await interaction.followup.send(message)
+    await interaction.followup.send(f"{message}\n{quotes}")
 
 
 if __name__ == "__main__":
