@@ -23,14 +23,24 @@ class ConverterBot(discord.Client):
 bot = ConverterBot()
 
 
-def get_prices():
-    spx = yf.Ticker("^GSPC")
-    spy = yf.Ticker("SPY")
-    return float(spx.fast_info["last_price"]), float(spy.fast_info["last_price"])
+def get_quote(symbol):
+    bars = yf.Ticker(symbol).history(
+        period="5d", interval="1m", prepost=False, auto_adjust=False
+    )
+    closes = bars["Close"].dropna().sort_index()
+    if closes.empty or closes.index.tz is None:
+        raise ValueError(f"No timestamped price available for {symbol}.")
+
+    price = float(closes.iloc[-1])
+    if not math.isfinite(price) or price <= 0:
+        raise ValueError(f"Invalid price for {symbol}.")
+
+    bar_time = closes.index[-1].tz_convert("America/New_York")
+    return price, bar_time.strftime("%b %d, %Y %I:%M %p %Z")
 
 
 @bot.tree.command(name="spy", description="Convert SPX levels to SPY levels.")
-@app_commands.describe(levels="Space-separated SPX levels, e.g. 7750 7775 7800")
+@app_commands.describe(levels="Space-separated SPX levels, e.g. 7300 7350")
 async def spy(interaction: discord.Interaction, levels: str):
     try:
         targets = [float(level.replace(",", "")) for level in levels.split()]
@@ -42,19 +52,25 @@ async def spy(interaction: discord.Interaction, levels: str):
 
     await interaction.response.defer()
     try:
-        current_spx, current_spy = await asyncio.to_thread(get_prices)
-        if any(not math.isfinite(price) or price <= 0 for price in (current_spx, current_spy)):
-            raise ValueError("Market prices must be finite and positive.")
+        (spx_price, spx_time), (spy_price, spy_time) = await asyncio.gather(
+            asyncio.to_thread(get_quote, "^GSPC"),
+            asyncio.to_thread(get_quote, "SPY"),
+        )
     except Exception as exc:
         print(f"Price error: {exc}")
-        await interaction.followup.send("Could not retrieve market prices.")
+        await interaction.followup.send("Could not retrieve timestamped market prices.")
         return
 
-    quotes = f"Yahoo Finance quotes · SPX {current_spx:,.2f} · SPY ${current_spy:,.2f}"
+    quotes = (
+        "Yahoo Finance regular-session 1-minute closes (bar start)\n"
+        f"SPX {spx_price:,.2f} · {spx_time}\n"
+        f"SPY ${spy_price:,.2f} · {spy_time}"
+    )
+
     message = ""
     for target in targets:
-        spy_target = current_spy * (target / current_spx)
-        line = f"**SPX {target:,.0f} → SPY ${spy_target:.2f}**"
+        spy_target = spy_price * (target / spx_price)
+        line = f"**SPX {target:,.0f} → SPY ${spy_target:,.2f}**"
         if len(message) + len(line) + len(quotes) + 2 > 2000:
             await interaction.followup.send(f"{message}\n{quotes}")
             message = ""
